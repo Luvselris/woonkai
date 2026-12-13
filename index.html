@@ -621,7 +621,6 @@
 
   <div class="app-container">
 
-    <!-- Top Navigation -->
     <div class="top-nav">
       <div class="nav-tabs">
         <button class="nav-btn active" onclick="switchTab('home', this)">Home</button>
@@ -632,7 +631,6 @@
       <button class="music-btn" id="musicToggleBtn" onclick="toggleMusic(event)">♪</button>
     </div>
 
-    <!-- HOME -->
     <div id="tab-home" class="tab-content active">
       <div class="banner-container">
         <img id="bannerImg" src="https://files.catbox.moe/k6qqeh.gif" alt="Banner">
@@ -651,7 +649,6 @@
       <div class="story-list" id="highlightList"></div>
     </div>
 
-    <!-- REVIEW -->
     <div id="tab-review" class="tab-content">
       <div class="card-box">
         <div style="text-align: center; color: #d87a9c; margin-bottom: 12px;" id="reviewHeaderTitle">review woonkai ♡</div>
@@ -684,12 +681,10 @@
       <div id="reviewList"></div>
     </div>
 
-    <!-- CONTACT -->
     <div id="tab-contact" class="tab-content">
       <div id="contactList"></div>
     </div>
 
-    <!-- DETAILS -->
     <div id="tab-details" class="tab-content">
       <div class="card-box">
         <div class="card-title" id="detailsCardTitle">woonkai</div>
@@ -699,7 +694,6 @@
 
   </div>
 
-  <!-- STORY VIEWER MODAL -->
   <div class="story-modal" id="storyModal">
     <div class="story-card">
       <div class="story-bars" id="storyBars"></div>
@@ -976,10 +970,31 @@
     }
 
     function readOriginalAspectImage(file) {
-      return new Promise((resolve) => {
+      return new Promise((resolve, reject) => {
         const reader = new FileReader();
+        reader.onerror = () => reject(new Error("อ่านรูปไม่ได้"));
         reader.onload = function(e) {
-          resolve(e.target.result);
+          const raw = e.target.result;
+          if (raw.length < 750000) {
+            resolve(raw);
+            return;
+          }
+          const img = new Image();
+          img.onload = function() {
+            const maxSide = 900;
+            let w = img.width || maxSide;
+            let h = img.height || maxSide;
+            if (w > maxSide || h > maxSide) {
+              if (w >= h) { h = Math.round((h * maxSide) / w); w = maxSide; }
+              else { w = Math.round((w * maxSide) / h); h = maxSide; }
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            canvas.getContext("2d").drawImage(img, 0, 0, w, h);
+            resolve(canvas.toDataURL("image/jpeg", 0.78));
+          };
+          img.src = raw;
         };
         reader.readAsDataURL(file);
       });
