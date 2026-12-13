@@ -270,9 +270,11 @@
 
     .badge-status {
       text-align: center;
-      font-size: 12px;
+      font-size: 12.5px;
       color: var(--text-muted);
       margin-top: 10px;
+      line-height: 1.5;
+      word-break: break-word;
     }
 
     .list-row-card {
@@ -316,7 +318,7 @@
     <div class="header-title">woonkai</div>
 
     <div class="section-box">
-      <div class="section-label-title"><span>โปรไฟล์ & ไบโอ</span></div>
+      <div class="section-label-title"><span>โปรไฟล์ &amp; ไบโอ</span></div>
 
       <div class="form-group">
         <label class="field-label">แบนเนอร์</label>
@@ -459,6 +461,11 @@
         .replace(/"/g, "&quot;");
     }
 
+    function setStatus(msg) {
+      const el = document.getElementById("statusMessage");
+      if (el) el.textContent = msg || "";
+    }
+
     function login() {
       const email = document.getElementById("adminEmail").value.trim();
       const pass = document.getElementById("adminPassword").value.trim();
@@ -498,11 +505,55 @@
       }
     }
 
-    function readFileAsDataUrl(file) {
-      return new Promise((resolve) => {
+    // ย่อและบีบอัดรูปอัตโนมัติให้ไม่เกินขีดจำกัด 1MB ของ Firestore
+    function compressFileToSafeDataUrl(file, maxSide = 900, quality = 0.78) {
+      return new Promise((resolve, reject) => {
         const reader = new FileReader();
+        reader.onerror = () => reject(new Error("อ่านไฟล์รูปไม่สำเร็จ"));
         reader.onload = function(e) {
-          resolve(e.target.result);
+          const rawDataUrl = e.target.result;
+          // ถ้าเป็น GIF ขนาดเล็กอยู่แล้ว (< 650KB) ให้คงแอนิเมชันไว้
+          if (file.type === "image/gif" && rawDataUrl.length < 650000) {
+            resolve(rawDataUrl);
+            return;
+          }
+
+          const img = new Image();
+          img.onerror = () => {
+            if (rawDataUrl.length < 750000) resolve(rawDataUrl);
+            else reject(new Error("ไฟล์รูปใหญ่เกินไป"));
+          };
+          img.onload = function() {
+            let w = img.width || maxSide;
+            let h = img.height || maxSide;
+            if (w > maxSide || h > maxSide) {
+              if (w >= h) {
+                h = Math.round((h * maxSide) / w);
+                w = maxSide;
+              } else {
+                w = Math.round((w * maxSide) / h);
+                h = maxSide;
+              }
+            }
+            const canvas = document.createElement("canvas");
+            canvas.width = w;
+            canvas.height = h;
+            const ctx = canvas.getContext("2d");
+            ctx.drawImage(img, 0, 0, w, h);
+
+            let q = quality;
+            let out = canvas.toDataURL("image/jpeg", q);
+            while (out.length > 720000 && q > 0.35) {
+              q -= 0.1;
+              out = canvas.toDataURL("image/jpeg", q);
+            }
+            if (out.length > 880000) {
+              reject(new Error("ขนาดรูปหลังย่อยังใหญ่เกิน 1MB"));
+            } else {
+              resolve(out);
+            }
+          };
+          img.src = rawDataUrl;
         };
         reader.readAsDataURL(file);
       });
@@ -511,23 +562,33 @@
     async function handleFileSelect(event, type) {
       const file = event.target.files && event.target.files[0];
       if (!file) return;
-      const result = await readFileAsDataUrl(file);
+      try {
+        setStatus("กำลังเตรียมรูปภาพ...");
+        const maxSide = type === "profile" ? 480 : 860;
+        const result = await compressFileToSafeDataUrl(file, maxSide, 0.78);
 
-      if (type === "banner") {
-        bannerBase64 = result;
-        document.getElementById("bannerUrl").value = "";
-        updatePreview("banner", result);
-      } else {
-        profileBase64 = result;
-        document.getElementById("profileUrl").value = "";
-        updatePreview("profile", result);
+        if (type === "banner") {
+          bannerBase64 = result;
+          document.getElementById("bannerUrl").value = "";
+          updatePreview("banner", result);
+        } else {
+          profileBase64 = result;
+          document.getElementById("profileUrl").value = "";
+          updatePreview("profile", result);
+        }
+        setStatus("เลือกรูปพร้อมบันทึกแล้ว (อย่าลืมกดปุ่มบันทึก)");
+      } catch (err) {
+        alert("เลือกรูปไม่สำเร็จ: " + (err.message || "ไฟล์ใหญ่เกินไป"));
+        setStatus("เลือกรูปไม่สำเร็จ");
+      } finally {
+        event.target.value = "";
       }
-      event.target.value = "";
     }
 
     async function loadCurrentData() {
       let data = { ...DEFAULTS };
       storyRecords = [[], [], []];
+      setStatus("กำลังโหลดข้อมูล...");
 
       try {
         const doc = await db.collection("woonkai_site_v1").doc("main").get();
@@ -536,6 +597,7 @@
         }
       } catch (e) {
         console.error(e);
+        setStatus("โหลดข้อมูลหลักไม่สำเร็จ: " + (e.message || e.code || ""));
       }
 
       bannerBase64 = "";
@@ -592,6 +654,7 @@
       renderHighlightsAdmin();
       renderContactsAdmin();
       listenReviewsAdmin();
+      setStatus("พร้อมแก้ไขข้อมูล");
     }
 
     function renderHighlightsAdmin() {
@@ -639,10 +702,15 @@
     async function changeHlCover(input, hIdx) {
       const file = input.files && input.files[0];
       if (!file) return;
-      const b64 = await readFileAsDataUrl(file);
-      currentHighlights[hIdx].cover = b64;
-      document.getElementById(`hlCoverImg_${hIdx}`).src = b64;
-      input.value = "";
+      try {
+        const b64 = await compressFileToSafeDataUrl(file, 420, 0.78);
+        currentHighlights[hIdx].cover = b64;
+        document.getElementById(`hlCoverImg_${hIdx}`).src = b64;
+      } catch (err) {
+        alert("เลือกรูปปกไม่สำเร็จ: " + (err.message || ""));
+      } finally {
+        input.value = "";
+      }
     }
 
     async function addStoryFiles(input, hIdx) {
@@ -650,18 +718,23 @@
       if (!files || files.length === 0) return;
       if (!Array.isArray(storyRecords[hIdx])) storyRecords[hIdx] = [];
       const startOrder = storyRecords[hIdx].length;
-      for (let i = 0; i < files.length; i++) {
-        const b64 = await readFileAsDataUrl(files[i]);
-        storyRecords[hIdx].push({
-          id: null,
-          image: b64,
-          order: startOrder + i,
-          isNew: true,
-          deleted: false
-        });
+      try {
+        for (let i = 0; i < files.length; i++) {
+          const b64 = await compressFileToSafeDataUrl(files[i], 860, 0.78);
+          storyRecords[hIdx].push({
+            id: null,
+            image: b64,
+            order: startOrder + i,
+            isNew: true,
+            deleted: false
+          });
+        }
+        renderHighlightsAdmin();
+      } catch (err) {
+        alert("เพิ่มรูปในไฮไลท์ไม่สำเร็จ: " + (err.message || ""));
+      } finally {
+        input.value = "";
       }
-      renderHighlightsAdmin();
-      input.value = "";
     }
 
     function deleteStoryItem(hIdx, displayIdx) {
@@ -701,16 +774,25 @@
 
     async function saveSettings() {
       const btn = document.getElementById("saveBtn");
-      const status = document.getElementById("statusMessage");
       btn.disabled = true;
-      status.textContent = "กำลังบันทึก...";
+      setStatus("กำลังบันทึก...");
 
       const bannerInputVal = document.getElementById("bannerUrl").value.trim();
       const profileInputVal = document.getElementById("profileUrl").value.trim();
+      const existingBannerPreview = document.getElementById("bannerPreviewImg").getAttribute("src") || "";
+      const existingProfilePreview = document.getElementById("profilePreviewImg").getAttribute("src") || "";
+
+      const finalBanner = bannerBase64
+        || bannerInputVal
+        || (existingBannerPreview.startsWith("data:") ? existingBannerPreview : DEFAULTS.bannerUrl);
+
+      const finalProfile = profileBase64
+        || profileInputVal
+        || (existingProfilePreview.startsWith("data:") ? existingProfilePreview : DEFAULTS.profileUrl);
 
       const payload = {
-        bannerUrl: bannerBase64 || bannerInputVal || DEFAULTS.bannerUrl,
-        profileUrl: profileBase64 || profileInputVal || DEFAULTS.profileUrl,
+        bannerUrl: finalBanner,
+        profileUrl: finalProfile,
         shopName: document.getElementById("shopName").value.trim() || DEFAULTS.shopName,
         bioText: document.getElementById("bioText").value,
         highlightSectionTitle: document.getElementById("highlightSectionTitle").value.trim() || DEFAULTS.highlightSectionTitle,
@@ -720,7 +802,7 @@
         musicUrl: document.getElementById("musicUrl").value.trim() || DEFAULT_MUSIC,
         highlights: currentHighlights.slice(0, 3).map((hl, idx) => ({
           title: (hl.title && hl.title.trim()) || DEFAULT_HIGHLIGHTS[idx].title,
-          cover: hl.cover || DEFAULT_COVER,
+          cover: (hl.cover && hl.cover.length < 900000) ? hl.cover : DEFAULT_COVER,
           stories: []
         })),
         contacts: currentContacts.filter(c => (c.title && c.title.trim()) || (c.subtitle && c.subtitle.trim()) || (c.url && c.url.trim())),
@@ -762,10 +844,14 @@
           storyRecords[hIdx] = list.filter(x => !x.deleted);
         }
 
-        status.textContent = "บันทึกเรียบร้อยแล้ว";
+        bannerBase64 = "";
+        profileBase64 = "";
+        setStatus("บันทึกเรียบร้อยแล้วค่ะ");
       } catch (err) {
-        console.error(err);
-        status.textContent = "บันทึกไม่สำเร็จ";
+        console.error("Save error:", err);
+        const detail = (err && err.message) ? err.message : String(err);
+        setStatus("บันทึกไม่สำเร็จ: " + detail);
+        alert("บันทึกไม่สำเร็จค่ะ\nสาเหตุ: " + detail);
       } finally {
         btn.disabled = false;
       }
@@ -799,6 +885,8 @@
             `;
           });
           box.innerHTML = html;
+        }, err => {
+          console.error(err);
         });
     }
 
@@ -807,6 +895,7 @@
         await db.collection("woonkai_reviews_v1").doc(docId).delete();
       } catch (e) {
         console.error(e);
+        alert("ลบไม่สำเร็จ: " + (e.message || ""));
       }
     }
   </script>
